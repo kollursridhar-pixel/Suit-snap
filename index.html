@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"/>
+<title>Suit Snap — Card Game</title>
+<meta name="description" content="A fun suit-matching card game. Play against the computer!"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="theme-color" content="#091a10"/>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🃏</text></svg>"/>
+<style>
+*{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body,#root{width:100%;height:100%;overflow-x:hidden}
+body{background:#091a10;font-family:Georgia,serif;touch-action:manipulation;overscroll-behavior:none}
+@keyframes fadeIn{from{opacity:0}to{opacity:1}}
+@keyframes zoomIn{from{opacity:0;transform:scale(.5)}to{opacity:1;transform:scale(1)}}
+@keyframes pulseGlow{from{filter:drop-shadow(0 0 8px rgba(254,202,87,.3))}to{filter:drop-shadow(0 0 24px rgba(254,202,87,.7))}}
+@keyframes pulse{0%,100%{opacity:.3}50%{opacity:.8}}
+@keyframes cardDeal{from{opacity:0;transform:scale(.7) rotate(-5deg)}to{opacity:1;transform:scale(1) rotate(0)}}
+@keyframes firstBadge{0%,100%{opacity:.7}50%{opacity:1}}
+.deck-tap{cursor:pointer;transition:transform .1s;-webkit-user-select:none;user-select:none}
+.deck-tap:active{transform:scale(.94)!important}
+button{-webkit-user-select:none;user-select:none;cursor:pointer}
+button:active{transform:scale(.96)!important}
+input:focus{border-color:rgba(254,202,87,.4)!important}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.9/babel.min.js"></script>
+<script type="text/babel">
+const {useState,useEffect,useCallback,useRef}=React;
+
+const SUITS=["♠","♥","♦","♣"];
+const SC={"♠":"#c8d6e5","♣":"#c8d6e5","♥":"#ff6b6b","♦":"#ff6b6b"};
+const SN={"♠":"Spades","♥":"Hearts","♦":"Diamonds","♣":"Clubs"};
+const RANKS=["A","2","3","4","5","6","7","8","9","10","J","Q","K"];
+const LT=8,LC=6,RD=1200,CD=700,MDT=2400,NMP=900;
+
+function createDeck(){const d=[];for(const s of SUITS)for(const r of RANKS)d.push({suit:s,rank:r,id:r+s});return d}
+function shuffle(a){const b=[...a];for(let i=b.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[b[i],b[j]]=[b[j],b[i]]}return b}
+
+/* STORAGE — uses localStorage for the standalone version */
+const LS={
+  get(k){try{return localStorage.getItem(k)}catch(e){return null}},
+  set(k,v){try{localStorage.setItem(k,v)}catch(e){}}
+};
+function getDateKey(){return new Date().toISOString().split("T")[0]}
+function getWeekKey(){const d=new Date(),day=d.getDay(),diff=d.getDate()-day+(day===0?-6:1);return"week-"+new Date(new Date(d).setDate(diff)).toISOString().split("T")[0]}
+const ES={days:{},weeks:{},allTime:{played:0,won:0,lost:0,draws:0,bestStreak:0,currentStreak:0}};
+function loadStats(){try{const r=LS.get("ss-stats");return r?JSON.parse(r):JSON.parse(JSON.stringify(ES))}catch(e){return JSON.parse(JSON.stringify(ES))}}
+function saveStats(s){LS.set("ss-stats",JSON.stringify(s))}
+function recordGame(result){
+  const s=loadStats(),dk=getDateKey(),wk=getWeekKey();
+  if(!s.days[dk])s.days[dk]={played:0,won:0,lost:0,draws:0};
+  if(!s.weeks[wk])s.weeks[wk]={played:0,won:0,lost:0,draws:0};
+  s.days[dk].played++;s.weeks[wk].played++;s.allTime.played++;
+  if(result==="won"){s.days[dk].won++;s.weeks[wk].won++;s.allTime.won++;s.allTime.currentStreak++;s.allTime.bestStreak=Math.max(s.allTime.bestStreak,s.allTime.currentStreak)}
+  else if(result==="lost"){s.days[dk].lost++;s.weeks[wk].lost++;s.allTime.lost++;s.allTime.currentStreak=0}
+  else{s.days[dk].draws++;s.weeks[wk].draws++;s.allTime.draws++;s.allTime.currentStreak=0}
+  saveStats(s);return s;
+}
+function loadAlias(){return LS.get("ss-alias")||"Player 1"}
+function saveAlias(n){LS.set("ss-alias",n)}
+
+/* SOUND ENGINE */
+class SoundEngine{
+  constructor(){this.ready=false}
+  async init(){
+    if(this.ready)return;
+    try{
+      await Tone.start();
+      this.synth=new Tone.Synth({oscillator:{type:"triangle"},envelope:{attack:.01,decay:.1,sustain:.3,release:.3},volume:-6}).toDestination();
+      this.metalSynth=new Tone.MetalSynth({frequency:200,envelope:{attack:.001,decay:.1,release:.1},harmonicity:5.1,modulationIndex:16,resonance:4000,octaves:1.5,volume:-18}).toDestination();
+      this.membraneSynth=new Tone.MembraneSynth({pitchDecay:.05,octaves:4,volume:-10}).toDestination();
+      this.noiseSynth=new Tone.NoiseSynth({noise:{type:"white"},envelope:{attack:.005,decay:.1,sustain:0},volume:-28}).toDestination();
+      this.droneGain=new Tone.Gain(0).toDestination();
+      this.droneFilter=new Tone.Filter(200,"lowpass").connect(this.droneGain);
+      this.droneOsc=new Tone.Oscillator({frequency:55,type:"sawtooth4",volume:-24}).connect(this.droneFilter);
+      this.droneOsc2=new Tone.Oscillator({frequency:82.5,type:"sine",volume:-30}).connect(this.droneFilter);
+      this.droneLfo=new Tone.LFO({frequency:.5,min:100,max:800}).connect(this.droneFilter.frequency);
+      this.droneOsc.start();this.droneOsc2.start();this.droneLfo.start();
+      this.ready=true;
+    }catch(e){this.ready=false}
+  }
+  play(name){
+    if(!this.ready)return;
+    try{
+      const now=Tone.now();
+      switch(name){
+        case"cardFlip":this.noiseSynth.triggerAttackRelease("16n");break;
+        case"cardPlay":this.synth.triggerAttackRelease("C5","32n");setTimeout(()=>{try{this.noiseSynth.triggerAttackRelease("32n")}catch(e){}},30);break;
+        case"matchBang":this.membraneSynth.triggerAttackRelease("C2","8n");setTimeout(()=>{try{this.metalSynth.triggerAttackRelease("16n")}catch(e){}},100);["E5","G5","C6"].forEach((n,i)=>{setTimeout(()=>{try{this.synth.triggerAttackRelease(n,"16n")}catch(e){}},200+i*100)});break;
+        case"playerMatch":this.membraneSynth.triggerAttackRelease("E2","8n");setTimeout(()=>{try{this.metalSynth.triggerAttackRelease("16n")}catch(e){}},80);["G5","B5","E6"].forEach((n,i)=>{setTimeout(()=>{try{this.synth.triggerAttackRelease(n,"16n")}catch(e){}},180+i*100)});break;
+        case"bonus":["C5","E5","G5","C6"].forEach((n,i)=>this.synth.triggerAttackRelease(n,"16n",now+i*.12));break;
+        case"lifeline":["G4","B4","D5","G5","B5","D6"].forEach((n,i)=>this.synth.triggerAttackRelease(n,"16n",now+i*.1));break;
+        case"win":["C5","E5","G5","C6","E6","G6","C7"].forEach((n,i)=>this.synth.triggerAttackRelease(n,"8n",now+i*.15));break;
+        case"lose":["E4","Eb4","D4","C4","B3"].forEach((n,i)=>this.synth.triggerAttackRelease(n,"4n",now+i*.25));break;
+      }
+    }catch(e){}
+  }
+  updateTension(p){if(!this.ready||!this.droneGain)return;try{const t=Math.min(p/20,1);this.droneGain.gain.rampTo(t*.15,.5);this.droneFilter.frequency.rampTo(200+t*1200,.5);this.droneLfo.frequency.rampTo(.5+t*3,.5);this.droneOsc.frequency.rampTo(55+t*30,.5)}catch(e){}}
+  stopDrone(){if(!this.ready||!this.droneGain)return;try{this.droneGain.gain.rampTo(0,.5)}catch(e){}}
+}
+
+/* CARD */
+function Card({card,faceDown,size="normal",style={}}){
+  const sizes={tiny:{w:40,h:58,r:10,s:12,c:20},small:{w:52,h:74,r:12,s:14,c:24},normal:{w:80,h:115,r:16,s:18,c:36},large:{w:120,h:172,r:24,s:28,c:54}};
+  const z=sizes[size]||sizes.normal;
+  const base={width:z.w,height:z.h,borderRadius:8,flexShrink:0,...style};
+  if(faceDown)return(
+    <div style={{...base,border:"1.5px solid #3a5068",background:"repeating-linear-gradient(45deg,#1a3a5c,#1a3a5c 3px,#1e4470 3px,#1e4470 6px)",boxShadow:"0 2px 10px rgba(0,0,0,.5),inset 0 0 15px rgba(255,255,255,.04)",display:"flex",alignItems:"center",justifyContent:"center"}}>
+      <div style={{width:z.w-10,height:z.h-10,borderRadius:5,border:"1px solid rgba(255,255,255,.12)",display:"flex",alignItems:"center",justifyContent:"center"}}>
+        <span style={{fontSize:z.c*.5,opacity:.25,color:"#7fb3d8"}}>✦</span>
+      </div>
+    </div>);
+  if(!card)return null;
+  const color=SC[card.suit];
+  return(
+    <div style={{...base,border:"1.5px solid #bbb",background:"linear-gradient(145deg,#fffefa,#f5f0e6)",boxShadow:"0 3px 12px rgba(0,0,0,.3)",position:"relative",fontFamily:"Georgia,serif"}}>
+      <div style={{position:"absolute",top:3,left:5,lineHeight:1}}><div style={{fontSize:z.r,fontWeight:700,color}}>{card.rank}</div><div style={{fontSize:z.s*.65,color,marginTop:-2}}>{card.suit}</div></div>
+      <div style={{position:"absolute",bottom:3,right:5,lineHeight:1,transform:"rotate(180deg)"}}><div style={{fontSize:z.r,fontWeight:700,color}}>{card.rank}</div><div style={{fontSize:z.s*.65,color,marginTop:-2}}>{card.suit}</div></div>
+      <div style={{position:"absolute",top:"50%",left:"50%",transform:"translate(-50%,-50%)",fontSize:z.c,color,opacity:.8}}>{card.suit}</div>
+    </div>);
+}
+
+function DeckPile({count,label,isPlayer,lifelines=0,isFirst=false,highlight=false}){
+  return(
+    <div style={{display:"flex",flexDirection:"column",alignItems:"center",gap:3}}>
+      <div style={{display:"flex",alignItems:"center",gap:4}}>
+        <span style={{fontSize:9,color:"rgba(255,255,255,.4)",textTransform:"uppercase",letterSpacing:1.5,fontFamily:"monospace"}}>{label}</span>
+        {isFirst&&<span style={{fontSize:8,padding:"1px 5px",borderRadius:6,background:"rgba(254,202,87,.2)",color:"#feca57",fontFamily:"monospace",fontWeight:700}}>1ST</span>}
+      </div>
+      <div style={{position:"relative",width:52,height:74,filter:highlight?"drop-shadow(0 0 8px rgba(254,202,87,.5))":"none",transition:"filter .3s"}}>
+        {count===0?<div style={{width:52,height:74,borderRadius:8,border:"1.5px dashed rgba(255,255,255,.12)",display:"flex",alignItems:"center",justifyContent:"center"}}><span style={{color:"rgba(255,255,255,.15)",fontSize:9}}>Empty</span></div>:
+        Array.from({length:Math.min(count,4)}).map((_,i)=><div key={i} style={{position:"absolute",top:-i*1.5,left:i*.4,zIndex:i}}><Card faceDown size="small"/></div>)}
+      </div>
+      <span style={{fontSize:16,fontWeight:800,color:isPlayer?"#feca57":"#ff6b6b"}}>{count}</span>
+      {lifelines>0&&<div style={{display:"flex",gap:2}}>{Array.from({length:lifelines}).map((_,i)=><span key={i} style={{fontSize:10,color:"#feca57"}}>⭐</span>)}</div>}
+    </div>);
+}
+
+/* MAIN GAME */
+function App(){
+  const[screen,setScreen]=useState("setup");
+  const[alias,setAlias]=useState(loadAlias());
+  const[aliasInput,setAliasInput]=useState(loadAlias());
+  const[pd,setPd]=useState([]);const[cd,setCd]=useState([]);const[board,setBoard]=useState([]);
+  const[pc,setPc]=useState(null);const[cc,setCc]=useState(null);
+  const[msg,setMsg]=useState("");const[matchResult,setMatchResult]=useState(null);
+  const[showMatchZoom,setShowMatchZoom]=useState(false);const[matchedCards,setMatchedCards]=useState([null,null]);
+  const[matchWinner,setMatchWinner]=useState(null);const[winner,setWinner]=useState(null);
+  const[pLifelines,setPLifelines]=useState(0);const[cLifelines,setCLifelines]=useState(0);
+  const[showBonus,setShowBonus]=useState(false);const[bonusFor,setBonusFor]=useState("");
+  const[stats,setStats]=useState(null);const[showStats,setShowStats]=useState(false);
+  const[muted,setMuted]=useState(false);const[paused,setPaused]=useState(false);
+  const[firstPlayer,setFirstPlayer]=useState("player");const[roundPhase,setRoundPhase]=useState("idle");
+  const[playerWins,setPlayerWins]=useState(0);const[cpuWins,setCpuWins]=useState(0);
+  const[roundNum,setRoundNum]=useState(0);const[showRules,setShowRules]=useState(false);
+
+  const soundRef=useRef(null);const timerRef=useRef(null);
+  const mutedRef=useRef(false);const pausedRef=useRef(false);const gsRef=useRef({});
+
+  useEffect(()=>{mutedRef.current=muted},[muted]);
+  useEffect(()=>{pausedRef.current=paused},[paused]);
+  useEffect(()=>{gsRef.current={pd,cd,board,pLifelines,cLifelines,firstPlayer,alias}},[pd,cd,board,pLifelines,cLifelines,firstPlayer,alias]);
+
+  const snd=useCallback((n)=>{if(soundRef.current&&soundRef.current.ready&&!mutedRef.current)soundRef.current.play(n)},[]);
+  const clr=useCallback(()=>{if(timerRef.current){clearTimeout(timerRef.current);timerRef.current=null}},[]);
+
+  useEffect(()=>{soundRef.current=new SoundEngine();setStats(loadStats());return()=>{clr();if(soundRef.current)soundRef.current.stopDrone()}},[clr]);
+  useEffect(()=>{if(!soundRef.current)return;if(soundRef.current.ready&&!muted&&screen==="playing")soundRef.current.updateTension(board.length);else soundRef.current.stopDrone()},[board.length,muted,screen]);
+
+  const startGame=useCallback(async()=>{
+    clr();if(soundRef.current&&!soundRef.current.ready)await soundRef.current.init();
+    const deck=shuffle(createDeck()),h=deck.length/2;
+    setPd(deck.slice(0,h));setCd(deck.slice(h));setBoard([]);setPc(null);setCc(null);
+    setMsg("Game starting...");setMatchResult(null);setShowMatchZoom(false);
+    setWinner(null);setPLifelines(0);setCLifelines(0);setShowBonus(false);setPaused(false);
+    setFirstPlayer("player");setRoundPhase("idle");setPlayerWins(0);setCpuWins(0);setRoundNum(0);setScreen("playing");
+  },[clr]);
+
+  const executeRound=useCallback((pDeck,cDeck,curBoard,curFirst,pLife,cLife,aName)=>{
+    if(pausedRef.current)return;
+    setRoundNum(r=>r+1);
+    if(pDeck.length===0){
+      if(pLife>0){setPLifelines(p=>p-1);const tk=Math.min(LC,cDeck.length);setPd(cDeck.slice(0,tk));setCd(cDeck.slice(tk));snd("lifeline");setMsg(aName+" used a lifeline! +"+tk);timerRef.current=setTimeout(()=>{const g=gsRef.current;executeRound(g.pd,g.cd,g.board,g.firstPlayer,g.pLifelines,g.cLifelines,g.alias)},RD);return}
+      setWinner("computer");setScreen("gameover");snd("lose");setStats(recordGame("lost"));return;
+    }
+    if(cDeck.length===0){
+      if(cLife>0){setCLifelines(p=>p-1);const tk=Math.min(LC,pDeck.length);setCd(pDeck.slice(0,tk));setPd(pDeck.slice(tk));snd("lifeline");setMsg("CPU used a lifeline! +"+tk);timerRef.current=setTimeout(()=>{const g=gsRef.current;executeRound(g.pd,g.cd,g.board,g.firstPlayer,g.pLifelines,g.cLifelines,g.alias)},RD);return}
+      setWinner("player");setScreen("gameover");snd("win");setStats(recordGame("won"));return;
+    }
+    const pCard=pDeck[0],cCard=cDeck[0],npd=pDeck.slice(1),ncd=cDeck.slice(1);
+    setPd(npd);setCd(ncd);
+    const firstCard=curFirst==="player"?pCard:cCard;
+    const secondCard=curFirst==="player"?cCard:pCard;
+    const firstName=curFirst==="player"?aName:"CPU";
+    const secondName=curFirst==="player"?"CPU":aName;
+    setRoundPhase("first-played");
+    if(curFirst==="player"){setPc(pCard);setCc(null)}else{setCc(cCard);setPc(null)}
+    setMsg(firstName+" plays "+firstCard.rank+" of "+SN[firstCard.suit]);snd("cardPlay");
+
+    timerRef.current=setTimeout(()=>{
+      if(pausedRef.current)return;
+      setRoundPhase("both-played");
+      if(curFirst==="player")setCc(cCard);else setPc(pCard);
+      snd("cardFlip");
+      const allBoard=[...curBoard,pCard,cCard];
+      const matched=pCard.suit===cCard.suit;
+
+      timerRef.current=setTimeout(()=>{
+        if(pausedRef.current)return;
+        setRoundPhase("resolving");
+        if(matched){
+          const winIsPlayer=curFirst!=="player";
+          const winName=secondName;
+          setMatchedCards([firstCard,secondCard]);setMatchWinner(winIsPlayer?"player":"computer");
+          setShowMatchZoom(true);snd(winIsPlayer?"playerMatch":"matchBang");
+          setMatchResult(winIsPlayer?"player":"computer");
+          setMsg("MATCH! "+firstCard.suit+" meets "+secondCard.suit+" — "+winName+" wins "+allBoard.length+" cards!");
+          if(winIsPlayer)setPlayerWins(w=>w+1);else setCpuWins(w=>w+1);
+          const wonCards=allBoard.length;
+          let uPd,uCd,nf;
+          if(winIsPlayer){uPd=[...npd,...shuffle(allBoard)];uCd=ncd;nf="player"}
+          else{uPd=npd;uCd=[...ncd,...shuffle(allBoard)];nf="computer"}
+          setPd(uPd);setCd(uCd);setBoard([]);setFirstPlayer(nf);
+          if(wonCards>=LT){
+            if(winIsPlayer){setPLifelines(p=>p+1);setBonusFor(aName)}else{setCLifelines(p=>p+1);setBonusFor("CPU")}
+            setShowBonus(true);snd("bonus");setTimeout(()=>setShowBonus(false),2000);
+          }
+          timerRef.current=setTimeout(()=>{
+            setShowMatchZoom(false);setPc(null);setCc(null);setMatchResult(null);setRoundPhase("idle");
+            if(winIsPlayer&&ncd.length===0&&cLife<=0){setWinner("player");setScreen("gameover");snd("win");setStats(recordGame("won"));return}
+            if(!winIsPlayer&&npd.length===0&&pLife<=0){setWinner("computer");setScreen("gameover");snd("lose");setStats(recordGame("lost"));return}
+            timerRef.current=setTimeout(()=>{const g=gsRef.current;executeRound(g.pd,g.cd,g.board,g.firstPlayer,g.pLifelines,g.cLifelines,g.alias)},400);
+          },MDT);
+        }else{
+          setMatchResult("none");setBoard(allBoard);setMsg("No match — "+allBoard.length+" cards on the board");
+          timerRef.current=setTimeout(()=>{
+            setPc(null);setCc(null);setMatchResult(null);setRoundPhase("idle");
+            if(npd.length===0&&ncd.length===0){
+              if(allBoard.length>0){const sp=shuffle(allBoard),hf=Math.floor(sp.length/2);setPd(sp.slice(0,hf));setCd(sp.slice(hf));setBoard([]);setMsg("Both out! Board split.");timerRef.current=setTimeout(()=>{const g=gsRef.current;executeRound(g.pd,g.cd,g.board,g.firstPlayer,g.pLifelines,g.cLifelines,g.alias)},RD)}
+              else{setWinner("draw");setScreen("gameover");setStats(recordGame("draw"))}return;
+            }
+            timerRef.current=setTimeout(()=>{const g=gsRef.current;executeRound(g.pd,g.cd,g.board,g.firstPlayer,g.pLifelines,g.cLifelines,g.alias)},300);
+          },NMP);
+        }
+      },CD);
+    },CD);
+  },[snd,clr]);
+
+  useEffect(()=>{
+    if(screen==="playing"&&roundPhase==="idle"&&roundNum===0&&pd.length>0){
+      timerRef.current=setTimeout(()=>{const g=gsRef.current;executeRound(g.pd,g.cd,g.board,g.firstPlayer,g.pLifelines,g.cLifelines,g.alias)},800);
+    }
+  },[screen,roundPhase,roundNum,pd.length,executeRound]);
+
+  const togglePause=useCallback(()=>{
+    if(paused){setPaused(false);timerRef.current=setTimeout(()=>{const g=gsRef.current;executeRound(g.pd,g.cd,g.board,g.firstPlayer,g.pLifelines,g.cLifelines,g.alias)},500)}
+    else{setPaused(true);clr()}
+  },[paused,executeRound,clr]);
+
+  const bg={minHeight:"100vh",width:"100%",background:"radial-gradient(ellipse at 50% 30%,#1a5c3a,#0d3321 50%,#071a0e 100%)",display:"flex",flexDirection:"column",alignItems:"center",fontFamily:"Georgia,serif",position:"relative",overflow:"hidden"};
+  const felt={position:"absolute",inset:0,pointerEvents:"none",opacity:.4,background:"repeating-conic-gradient(rgba(255,255,255,.01) 0% 25%,transparent 0% 50%) 0 0/20px 20px"};
+  const tc=board.length>12?"#ff6b6b":(board.length>6?"#feca57":"rgba(255,255,255,.4)");
+  const bGlow=board.length>0?"0 0 "+Math.min(board.length*3,60)+"px "+Math.min(board.length,15)+"px rgba(241,196,15,"+Math.min(board.length*.03,.4)+")":"none";
+
+  /* SETUP */
+  if(screen==="setup"){
+    return(<div style={bg}><div style={felt}/>
+      <div style={{display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",flex:1,gap:14,zIndex:1,padding:20,textAlign:"center",maxWidth:400}}>
+        <div style={{display:"flex",gap:6,marginBottom:4}}>{SUITS.map(s=><span key={s} style={{fontSize:32,color:SC[s]==="#c8d6e5"?"#dfe6ed":"#ff6b6b",opacity:.7}}>{s}</span>)}</div>
+        <h1 style={{fontSize:44,fontWeight:800,color:"#feca57",margin:0,letterSpacing:3,textShadow:"0 3px 20px rgba(254,202,87,.3)"}}>SUIT SNAP</h1>
+        <p style={{color:"rgba(255,255,255,.5)",fontSize:14,lineHeight:1.6,margin:"4px 0 12px"}}>Face-to-face card battle. Match suits. Capture cards.</p>
+        <div style={{width:"100%",maxWidth:300}}>
+          <label style={{color:"rgba(255,255,255,.4)",fontSize:11,textTransform:"uppercase",letterSpacing:2,display:"block",marginBottom:6,fontFamily:"monospace"}}>Your Name</label>
+          <input value={aliasInput} onChange={ev=>setAliasInput(ev.target.value)} maxLength={16} placeholder="Enter your alias..." style={{width:"100%",padding:"12px 16px",fontSize:18,fontFamily:"Georgia,serif",background:"rgba(0,0,0,.4)",border:"1px solid rgba(255,255,255,.15)",borderRadius:12,color:"#feca57",outline:"none",textAlign:"center",boxSizing:"border-box"}}/>
+        </div>
+        <button onClick={async()=>{const name=aliasInput.trim()||"Player 1";setAlias(name);saveAlias(name);startGame()}} style={{marginTop:10,padding:"14px 52px",fontSize:20,fontWeight:700,background:"linear-gradient(135deg,#feca57,#ff9f43)",color:"#1a1a2e",border:"none",borderRadius:50,boxShadow:"0 6px 30px rgba(254,202,87,.3)",letterSpacing:1,fontFamily:"Georgia,serif"}}>DEAL CARDS</button>
+        <div style={{display:"flex",gap:8}}>
+          <button onClick={()=>{setStats(loadStats());setShowStats(!showStats);setShowRules(false)}} style={{marginTop:4,padding:"8px 20px",fontSize:12,background:"transparent",color:"rgba(255,255,255,.4)",border:"1px solid rgba(255,255,255,.15)",borderRadius:20,fontFamily:"monospace",letterSpacing:1}}>STATS</button>
+          <button onClick={()=>{setShowRules(!showRules);setShowStats(false)}} style={{marginTop:4,padding:"8px 20px",fontSize:12,background:"transparent",color:"rgba(255,255,255,.4)",border:"1px solid rgba(255,255,255,.15)",borderRadius:20,fontFamily:"monospace",letterSpacing:1}}>RULES</button>
+        </div>
+        {showRules&&<div style={{marginTop:4,padding:16,background:"rgba(0,0,0,.6)",borderRadius:16,width:"100%",maxWidth:340,border:"1px solid rgba(255,255,255,.1)",textAlign:"left",animation:"fadeIn .3s ease-out"}}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}><span style={{color:"#feca57",fontWeight:700,fontSize:14}}>How to Play</span><button onClick={()=>setShowRules(false)} style={{background:"none",border:"none",color:"rgba(255,255,255,.4)",fontSize:16}}>✕</button></div>
+          {["52 cards split evenly. The game plays continuously.","Each round, one player goes FIRST and the other SECOND.","If both cards share the same suit (♠♠ ♥♥ ♦♦ ♣♣), the SECOND player wins all board cards.","The winner plays FIRST next round — a disadvantage since 2nd player gets the match.","This creates a natural back-and-forth — winning puts you at risk!","Win 8+ cards in one match → earn a ⭐ lifeline (saves you when your deck runs empty).","First player to collect all 52 cards wins!"].map((r,i)=>
+            <p key={i} style={{color:"rgba(255,255,255,.65)",fontSize:12,margin:"5px 0",lineHeight:1.5}}><span style={{color:"#feca57",marginRight:6}}>{i+1}.</span>{r}</p>)}
+        </div>}
+        {showStats&&stats&&<div style={{marginTop:4,padding:16,background:"rgba(0,0,0,.6)",borderRadius:16,width:"100%",maxWidth:340,border:"1px solid rgba(255,255,255,.1)",textAlign:"left",animation:"fadeIn .3s ease-out"}}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}><span style={{color:"#feca57",fontWeight:700,fontSize:14}}>Statistics</span><button onClick={()=>setShowStats(false)} style={{background:"none",border:"none",color:"rgba(255,255,255,.4)",fontSize:16}}>✕</button></div>
+          {[{label:"All Time",data:stats.allTime},{label:"Today",data:stats.days[getDateKey()]||{played:0,won:0,lost:0,draws:0}},{label:"This Week",data:stats.weeks[getWeekKey()]||{played:0,won:0,lost:0,draws:0}}].map(({label,data})=>
+            <div key={label} style={{marginBottom:10,padding:8,background:"rgba(255,255,255,.04)",borderRadius:10}}>
+              <div style={{color:"rgba(255,255,255,.5)",fontSize:10,textTransform:"uppercase",letterSpacing:1.5,marginBottom:5,fontFamily:"monospace"}}>{label}</div>
+              <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr 1fr",gap:4,textAlign:"center"}}>
+                {[["Played",data.played,"#dfe6ed"],["Won",data.won,"#2ed573"],["Lost",data.lost,"#ff6b6b"],["Draws",data.draws||0,"#feca57"]].map(([l,v,c])=>
+                  <div key={l}><div style={{color:c,fontSize:18,fontWeight:700}}>{v}</div><div style={{color:"rgba(255,255,255,.3)",fontSize:8,textTransform:"uppercase"}}>{l}</div></div>)}
+              </div>
+              {label==="All Time"&&<div style={{marginTop:6,display:"flex",justifyContent:"center",gap:12}}>
+                <span style={{color:"rgba(255,255,255,.3)",fontSize:10}}>Best Streak: <span style={{color:"#2ed573",fontWeight:700}}>{stats.allTime.bestStreak}</span></span>
+                <span style={{color:"rgba(255,255,255,.3)",fontSize:10}}>Current: <span style={{color:"#feca57",fontWeight:700}}>{stats.allTime.currentStreak}</span></span>
+              </div>}
+            </div>)}
+        </div>}
+      </div>
+    </div>);
+  }
+
+  /* GAME OVER */
+  if(screen==="gameover"){
+    return(<div style={bg}><div style={felt}/>
+      <div style={{display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",flex:1,gap:14,zIndex:1,padding:20,textAlign:"center",animation:"fadeIn .4s ease-out"}}>
+        <div style={{fontSize:72}}>{winner==="player"?"🏆":winner==="computer"?"💻":"🤝"}</div>
+        <h1 style={{fontSize:36,fontWeight:800,margin:0,letterSpacing:2,color:winner==="player"?"#2ed573":"#ff6b6b",textShadow:"0 3px 15px rgba(0,0,0,.6)"}}>{winner==="player"?(alias.toUpperCase()+" WINS!"):(winner==="computer"?"CPU WINS":"DRAW!")}</h1>
+        <div style={{display:"flex",gap:20,padding:"10px 24px",background:"rgba(0,0,0,.35)",borderRadius:12,border:"1px solid rgba(255,255,255,.08)"}}>
+          <div style={{textAlign:"center"}}><div style={{color:"rgba(255,255,255,.4)",fontSize:10,textTransform:"uppercase",letterSpacing:1,marginBottom:4}}>Rounds</div><div style={{color:"#dfe6ed",fontSize:22,fontWeight:700}}>{roundNum}</div></div>
+          <div style={{width:1,background:"rgba(255,255,255,.1)"}}/>
+          <div style={{textAlign:"center"}}><div style={{color:"rgba(255,255,255,.4)",fontSize:10,textTransform:"uppercase",letterSpacing:1,marginBottom:4}}>{alias}</div><div style={{color:"#2ed573",fontSize:22,fontWeight:700}}>{playerWins}</div></div>
+          <div style={{width:1,background:"rgba(255,255,255,.1)"}}/>
+          <div style={{textAlign:"center"}}><div style={{color:"rgba(255,255,255,.4)",fontSize:10,textTransform:"uppercase",letterSpacing:1,marginBottom:4}}>CPU</div><div style={{color:"#ff6b6b",fontSize:22,fontWeight:700}}>{cpuWins}</div></div>
+        </div>
+        {stats&&<div style={{display:"flex",gap:20,padding:"8px 20px",background:"rgba(0,0,0,.2)",borderRadius:10}}>
+          {[["Today",stats.days[getDateKey()]||{won:0,lost:0}],["Week",stats.weeks[getWeekKey()]||{won:0,lost:0}]].map(([l,d])=>
+            <div key={l} style={{textAlign:"center"}}><div style={{color:"rgba(255,255,255,.35)",fontSize:9,textTransform:"uppercase",letterSpacing:1}}>{l}</div><div style={{display:"flex",gap:8}}><span style={{color:"#2ed573",fontWeight:700,fontSize:13}}>{d.won}W</span><span style={{color:"#ff6b6b",fontWeight:700,fontSize:13}}>{d.lost}L</span></div></div>)}
+        </div>}
+        <button onClick={startGame} style={{marginTop:8,padding:"14px 44px",fontSize:18,fontWeight:700,background:"linear-gradient(135deg,#feca57,#ff9f43)",color:"#1a1a2e",border:"none",borderRadius:50,boxShadow:"0 6px 25px rgba(254,202,87,.3)",fontFamily:"Georgia,serif"}}>PLAY AGAIN</button>
+        <button onClick={()=>{setScreen("setup");setShowStats(false)}} style={{padding:"8px 24px",fontSize:12,background:"transparent",color:"rgba(255,255,255,.4)",border:"1px solid rgba(255,255,255,.15)",borderRadius:20,fontFamily:"monospace"}}>MAIN MENU</button>
+      </div>
+    </div>);
+  }
+
+  /* PLAYING */
+  return(
+    <div style={bg}><div style={felt}/>
+      {showMatchZoom&&<div style={{position:"fixed",inset:0,zIndex:100,display:"flex",alignItems:"center",justifyContent:"center",background:"rgba(0,0,0,.85)",animation:"fadeIn .3s ease-out"}}>
+        <div style={{display:"flex",flexDirection:"column",alignItems:"center",gap:14,animation:"zoomIn .5s cubic-bezier(.34,1.56,.64,1)"}}>
+          <div style={{color:"#feca57",fontSize:13,fontWeight:700,textTransform:"uppercase",letterSpacing:4,fontFamily:"monospace"}}>SUIT MATCH!</div>
+          <div style={{display:"flex",gap:18,alignItems:"center"}}>
+            <div style={{animation:"pulseGlow 1s infinite alternate"}}><Card card={matchedCards[0]} size="large"/></div>
+            <div style={{fontSize:40,color:"#feca57",fontWeight:800,textShadow:"0 0 30px rgba(254,202,87,.6)",animation:"pulseGlow .6s infinite alternate"}}>⚡</div>
+            <div style={{animation:"pulseGlow 1s infinite alternate",animationDelay:".5s"}}><Card card={matchedCards[1]} size="large"/></div>
+          </div>
+          <div style={{color:matchWinner==="player"?"#2ed573":"#ff6b6b",fontSize:18,fontWeight:700}}>{matchWinner==="player"?(alias+" captures!"):"CPU captures!"}</div>
+          <div style={{color:"rgba(255,255,255,.3)",fontSize:10,fontFamily:"monospace"}}>{matchWinner==="player"?alias+" plays first next (disadvantage)":"CPU plays first next (disadvantage)"}</div>
+        </div>
+      </div>}
+      {showBonus&&<div style={{position:"fixed",top:"50%",left:"50%",transform:"translate(-50%,-50%)",zIndex:99,padding:"14px 28px",background:"linear-gradient(135deg,#feca57,#ff9f43)",borderRadius:16,boxShadow:"0 0 40px rgba(254,202,87,.5)",animation:"zoomIn .4s cubic-bezier(.34,1.56,.64,1)",textAlign:"center"}}>
+        <div style={{fontSize:28}}>⭐</div><div style={{color:"#1a1a2e",fontSize:15,fontWeight:800,letterSpacing:1}}>BONUS LIFELINE!</div><div style={{color:"rgba(0,0,0,.6)",fontSize:11,marginTop:2}}>{bonusFor} won {LT}+ cards!</div>
+      </div>}
+
+      <div style={{width:"100%",maxWidth:440,display:"flex",flexDirection:"column",alignItems:"center",flex:1,zIndex:1,padding:"8px 12px",boxSizing:"border-box",minHeight:"100vh",justifyContent:"space-between"}}>
+        {/* TOP BAR */}
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",width:"100%",padding:"4px 0",marginBottom:4}}>
+          <span style={{color:"#feca57",fontWeight:700,fontSize:14,letterSpacing:2}}>SUIT SNAP</span>
+          <div style={{display:"flex",gap:6,alignItems:"center"}}>
+            <div style={{padding:"3px 8px",background:"rgba(0,0,0,.3)",borderRadius:10,fontSize:10,color:tc,fontWeight:700,border:"1px solid rgba(255,255,255,.06)"}}>Board: {board.length}</div>
+            <div style={{padding:"3px 8px",background:"rgba(0,0,0,.3)",borderRadius:10,fontSize:10,color:"rgba(255,255,255,.4)",border:"1px solid rgba(255,255,255,.06)"}}>Rd {roundNum}</div>
+            <button onClick={togglePause} style={{background:"none",border:"none",color:"rgba(255,255,255,.5)",fontSize:15,padding:2}}>{paused?"▶":"⏸"}</button>
+            <button onClick={()=>setMuted(!muted)} style={{background:"none",border:"none",color:"rgba(255,255,255,.4)",fontSize:15,padding:2}}>{muted?"🔇":"🔊"}</button>
+          </div>
+        </div>
+        {/* SCORE */}
+        <div style={{display:"flex",gap:16,padding:"4px 16px",background:"rgba(0,0,0,.25)",borderRadius:10,border:"1px solid rgba(255,255,255,.05)",marginBottom:4}}>
+          <span style={{color:"#2ed573",fontSize:12,fontWeight:700}}>{alias}: {playerWins}</span>
+          <span style={{color:"rgba(255,255,255,.2)"}}>|</span>
+          <span style={{color:"#ff6b6b",fontSize:12,fontWeight:700}}>CPU: {cpuWins}</span>
+        </div>
+        {/* CPU */}
+        <div style={{width:"100%",display:"flex",alignItems:"center",justifyContent:"center",gap:12,padding:"6px 0",transform:"rotate(180deg)"}}>
+          <DeckPile count={cd.length} label="CPU" isPlayer={false} lifelines={cLifelines} isFirst={firstPlayer==="computer"} highlight={firstPlayer==="computer"&&roundPhase==="idle"}/>
+        </div>
+        {/* CENTER */}
+        <div style={{width:"100%",flex:1,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:8,minHeight:220,position:"relative"}}>
+          {board.length>0&&<div style={{position:"absolute",top:0,left:"50%",transform:"translateX(-50%)",display:"flex",gap:2,flexWrap:"wrap",justifyContent:"center",maxWidth:"90%",padding:5,background:"rgba(0,0,0,.2)",borderRadius:10,border:"1px solid rgba(255,255,255,.05)",maxHeight:56,overflow:"hidden"}}>
+            {board.slice(-16).map((c,i)=><span key={i} style={{fontSize:10,padding:"1px 4px",borderRadius:3,background:"rgba(255,255,255,.06)",color:SC[c.suit]==="#ff6b6b"?"#ff6b6b":"rgba(255,255,255,.5)"}}>{c.rank}{c.suit}</span>)}
+            {board.length>16&&<span style={{fontSize:9,color:"rgba(255,255,255,.25)"}}>+{board.length-16}</span>}
+          </div>}
+          <div style={{display:"flex",gap:16,alignItems:"center",justifyContent:"center",padding:14,borderRadius:20,background:matchResult==="computer"?"rgba(255,107,107,.08)":(matchResult==="player"?"rgba(46,213,115,.08)":"rgba(255,255,255,.02)"),boxShadow:bGlow,transition:"box-shadow .5s,background .3s",minWidth:220,minHeight:145}}>
+            {/* Player card */}
+            <div style={{display:"flex",flexDirection:"column",alignItems:"center",gap:5}}>
+              <div style={{display:"flex",alignItems:"center",gap:4}}>
+                <span style={{fontSize:9,color:"rgba(255,255,255,.35)",textTransform:"uppercase",letterSpacing:1.5,fontFamily:"monospace"}}>{alias}</span>
+                {firstPlayer==="player"&&<span style={{fontSize:7,padding:"1px 4px",borderRadius:4,background:"rgba(254,202,87,.2)",color:"#feca57",fontFamily:"monospace",fontWeight:700,animation:"firstBadge 2s infinite"}}>1ST</span>}
+              </div>
+              <div style={{width:82,height:117,borderRadius:8,border:pc?"none":"1.5px dashed rgba(255,255,255,.1)",display:"flex",alignItems:"center",justifyContent:"center"}}>
+                {pc?<div style={{animation:"cardDeal .4s cubic-bezier(.34,1.56,.64,1)"}}><Card card={pc} size="normal"/></div>:<span style={{color:"rgba(255,255,255,.1)",fontSize:22}}>?</span>}
+              </div>
+            </div>
+            {/* VS */}
+            <div style={{display:"flex",flexDirection:"column",alignItems:"center",gap:4}}>
+              {(pc&&cc)?<div style={{padding:"6px 12px",borderRadius:20,background:pc.suit===cc.suit?(matchResult==="player"?"rgba(46,213,115,.25)":"rgba(254,202,87,.2)"):"rgba(255,255,255,.05)",border:"1px solid "+(pc.suit===cc.suit?(matchResult==="player"?"rgba(46,213,115,.5)":"rgba(254,202,87,.4)"):"rgba(255,255,255,.08)")}}>
+                <span style={{fontSize:11,fontWeight:800,letterSpacing:2,color:pc.suit===cc.suit?(matchResult==="player"?"#2ed573":"#feca57"):"rgba(255,255,255,.25)"}}>{pc.suit===cc.suit?"MATCH!":"VS"}</span>
+              </div>:<span style={{fontSize:18,color:"rgba(255,255,255,.1)",fontWeight:800}}>VS</span>}
+            </div>
+            {/* CPU card */}
+            <div style={{display:"flex",flexDirection:"column",alignItems:"center",gap:5}}>
+              <div style={{display:"flex",alignItems:"center",gap:4}}>
+                <span style={{fontSize:9,color:"rgba(255,255,255,.35)",textTransform:"uppercase",letterSpacing:1.5,fontFamily:"monospace"}}>CPU</span>
+                {firstPlayer==="computer"&&<span style={{fontSize:7,padding:"1px 4px",borderRadius:4,background:"rgba(254,202,87,.2)",color:"#feca57",fontFamily:"monospace",fontWeight:700,animation:"firstBadge 2s infinite"}}>1ST</span>}
+              </div>
+              <div style={{width:82,height:117,borderRadius:8,border:cc?"none":"1.5px dashed rgba(255,255,255,.1)",display:"flex",alignItems:"center",justifyContent:"center"}}>
+                {cc?<div style={{animation:"cardDeal .4s cubic-bezier(.34,1.56,.64,1)"}}><Card card={cc} size="normal"/></div>:<span style={{color:"rgba(255,255,255,.1)",fontSize:22}}>?</span>}
+              </div>
+            </div>
+          </div>
+          <div style={{padding:"8px 16px",textAlign:"center",borderRadius:10,width:"100%",maxWidth:360,boxSizing:"border-box",background:matchResult==="computer"?"rgba(255,107,107,.12)":(matchResult==="player"?"rgba(46,213,115,.12)":"rgba(0,0,0,.25)"),border:"1px solid "+(matchResult==="computer"?"rgba(255,107,107,.2)":(matchResult==="player"?"rgba(46,213,115,.2)":"rgba(255,255,255,.05)"))}}>
+            <p style={{color:matchResult==="computer"?"#ff6b6b":(matchResult==="player"?"#2ed573":"rgba(255,255,255,.6)"),fontSize:13,margin:0,fontWeight:matchResult?700:400,lineHeight:1.4}}>{msg}</p>
+          </div>
+        </div>
+        {/* PLAYER */}
+        <div style={{width:"100%",display:"flex",alignItems:"center",justifyContent:"center",gap:12,padding:"6px 0 12px"}}>
+          <DeckPile count={pd.length} label={alias} isPlayer={true} lifelines={pLifelines} isFirst={firstPlayer==="player"} highlight={firstPlayer==="player"&&roundPhase==="idle"}/>
+        </div>
+        {/* PAUSE OVERLAY */}
+        {paused&&<div style={{position:"absolute",inset:0,background:"rgba(0,0,0,.7)",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",zIndex:50,animation:"fadeIn .2s ease-out"}}>
+          <div style={{color:"#feca57",fontSize:28,fontWeight:800,letterSpacing:4,marginBottom:16}}>PAUSED</div>
+          <button onClick={togglePause} style={{padding:"12px 40px",fontSize:16,fontWeight:700,background:"linear-gradient(135deg,#feca57,#ff9f43)",color:"#1a1a2e",border:"none",borderRadius:50,fontFamily:"Georgia,serif"}}>RESUME</button>
+          <button onClick={()=>{clr();setScreen("setup")}} style={{marginTop:10,padding:"8px 24px",fontSize:12,background:"transparent",color:"rgba(255,255,255,.4)",border:"1px solid rgba(255,255,255,.15)",borderRadius:20,fontFamily:"monospace"}}>QUIT</button>
+        </div>}
+      </div>
+    </div>);
+}
+
+ReactDOM.render(<App/>,document.getElementById("root"));
+</script>
+</body>
+</html>
